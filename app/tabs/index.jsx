@@ -9,7 +9,9 @@ import {
   StatusBar,
   Platform,
   ActivityIndicator,
-  Modal
+  Modal,
+  LayoutAnimation,
+  UIManager
 } from "react-native";
 import { signOut } from "firebase/auth";
 import { auth, db } from "../../firebaseConfig"; 
@@ -17,6 +19,11 @@ import { useRootNavigationState, useRouter } from "expo-router";
 import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from 'react-native-safe-area-context';
+
+// Enable LayoutAnimation for Android
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 export default function Index() {
   const [inputs, setInputs] = useState([{ text: "", priority: "P2" }]);
@@ -48,9 +55,7 @@ export default function Index() {
       if (!rootNavigationState?.key) return;
       try {
         if (user === null) {
-          setTimeout(() => {
-            router.replace("/tabs/login");
-          }, 0);
+          setTimeout(() => router.replace("/tabs/login"), 0);
           return;
         }
         if (user) {
@@ -91,11 +96,13 @@ export default function Index() {
   };
 
   const duplicateButton = () => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setInputs([...inputs, { text: "", priority: "P2" }]);
   };
 
   const removeInput = (indexToRemove) => {
     if (inputs.length > 1) {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setInputs(inputs.filter((_, index) => index !== indexToRemove));
     }
   };
@@ -104,7 +111,7 @@ export default function Index() {
     const validInputs = inputs.filter(item => item.text.trim() !== "");
     
     if (validInputs.length === 0) {
-      showAlert("Hold on!", "Please enter at least one task text.", "warning");
+      showAlert("Hold on!", "Please enter at least one task.", "warning");
       return;
     }
 
@@ -124,11 +131,12 @@ export default function Index() {
         createdAt: new Date(),
       });
       
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setTasks(updateTasks);
       setInputs([{ text: "", priority: "P2" }]); 
       showAlert("Success", `Saved ${validInputs.length} new tasks!`, "success");
     } catch (error) {
-      showAlert("Error adding tasks", error.message, "danger");
+      showAlert("Error", error.message, "danger");
     } finally {
       setIsSaving(false);
     }
@@ -148,19 +156,18 @@ export default function Index() {
         showAlert("Great work!", "Task marked as completed.", "success");
       }
     } catch (error) {
-      showAlert("Status Update Failed", error.message, "danger");
+      showAlert("Update Failed", error.message, "danger");
     }
   };
 
-  // --- START INLINE EDIT MODE ---
   const startEditing = (index, currentText, currentPriority) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setEditingIndex(index);
     setEditingText(currentText);
     setEditingPriority(currentPriority || "P2");
     setActiveTaskIndex(null); 
   };
 
-  // --- SAVE EDIT TRANSACTION TO DB ---
   const saveTaskEdit = async (index) => {
     if (editingText.trim() === "") {
       showAlert("Hold on!", "Task text cannot be empty.", "warning");
@@ -171,14 +178,14 @@ export default function Index() {
       const taskRef = doc(db, "tasks", user.uid);
       const updatedTasks = [...tasks];
       
-      // Update both properties within the exact same structured payload cleanly
       updatedTasks[index].text = editingText.trim();
       updatedTasks[index].priority = editingPriority;
 
       await updateDoc(taskRef, { tasks: updatedTasks });
+      
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setTasks(updatedTasks);
       setEditingIndex(null); 
-      showAlert("Updated", "Task updated successfully!", "success");
     } catch (error) {
       showAlert("Update Failed", error.message, "danger");
     }
@@ -191,9 +198,10 @@ export default function Index() {
       currentTasks.splice(index, 1);
       
       await updateDoc(deleteRef, { tasks: currentTasks });
+      
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setTasks(currentTasks);
       setActiveTaskIndex(null);
-      showAlert("Deleted", "Task has been removed.", "danger");
     } catch (error) {
       showAlert("Error deleting", error.message, "danger");
     }
@@ -210,20 +218,25 @@ export default function Index() {
 
   const toggleTaskOptions = (index) => {
     if (editingIndex !== null) return; 
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setActiveTaskIndex(activeTaskIndex === index ? null : index);
   };
 
   const getPriorityStyle = (pLevel) => {
     switch(pLevel) {
-      case "P1": return { text: "#EF4444", bg: "#FEE2E2" };
-      case "P3": return { text: "#3B82F6", bg: "#DBEAFE" };
-      default: return { text: "#F59E0B", bg: "#FEF3C7" }; 
+      case "P1": return { text: "#EF4444", bg: "#FEE2E2", border: "#FCA5A5" };
+      case "P3": return { text: "#3B82F6", bg: "#DBEAFE", border: "#93C5FD" };
+      default: return { text: "#F59E0B", bg: "#FEF3C7", border: "#FCD34D" }; 
     }
+  };
+
+  const gotoHistory = () => {
+    router.replace("/tabs/history");
   };
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor="#F8FAFC" />
+      <StatusBar barStyle="dark-content" backgroundColor="#F4F6F9" />
       
       {/* Alert Popups */}
       <Modal animationType="fade" transparent={true} visible={alertVisible} onRequestClose={() => setAlertVisible(false)}>
@@ -260,20 +273,25 @@ export default function Index() {
 
       <ScrollView contentContainerStyle={styles.scrollContainer} showsVerticalScrollIndicator={false}>
         
-        {/* Header Section */}
+        {/* Refined Header Section */}
         <View style={styles.header}>
-          <View>
+          <View style={styles.headerTextContainer}>
             <Text style={styles.greeting}>Welcome back,</Text>
             <Text style={styles.heading}>{name || "Focus Flow"}</Text>
           </View>
-          <TouchableOpacity onPress={logout} style={styles.logoutIconButton} activeOpacity={0.7}>
-            <Ionicons name="log-out-outline" size={22} color="#EF4444" />
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <TouchableOpacity onPress={gotoHistory} style={styles.iconButton} activeOpacity={0.7}>
+              <Ionicons name="time" size={20} color="#64748B" />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={logout} style={styles.iconButtonLogout} activeOpacity={0.7}>
+              <Ionicons name="log-out" size={20} color="#EF4444" />
+            </TouchableOpacity>
+          </View>
         </View>
 
         {/* Task Input Card */}
         <View style={styles.inputCard}>
-          <Text style={styles.cardLabel}>Create New Tasks</Text>
+          <Text style={styles.cardLabel}>Create Tasks</Text>
           
           <View style={styles.card}>
             {inputs.map((inputItem, index) => (
@@ -295,7 +313,7 @@ export default function Index() {
 
                   {inputs.length > 1 ? (
                     <TouchableOpacity style={styles.removeButton} onPress={() => removeInput(index)} disabled={isSaving}>
-                      <Ionicons name="trash-outline" size={18} color={isSaving ? "#E2E8F0" : "#F43F5E"} />
+                      <Ionicons name="close-circle" size={22} color={isSaving ? "#E2E8F0" : "#CBD5E1"} />
                     </TouchableOpacity>
                   ) : (
                     <View style={styles.removeButtonPlaceholder} />
@@ -304,7 +322,7 @@ export default function Index() {
 
                 {/* Priority Selector Pill Row */}
                 <View style={styles.prioritySelectorRow}>
-                  <Text style={styles.priorityLabel}>Set Priority:</Text>
+                  <Text style={styles.priorityLabel}>Priority</Text>
                   <View style={styles.pillContainer}>
                     {["P1", "P2", "P3"].map((pLevel) => {
                       const colors = getPriorityStyle(pLevel);
@@ -316,10 +334,10 @@ export default function Index() {
                           disabled={isSaving}
                           style={[
                             styles.priorityPill,
-                            isSelected ? { backgroundColor: colors.bg, borderColor: colors.text } : styles.priorityPillUnselected
+                            isSelected ? { backgroundColor: colors.bg, borderColor: colors.border } : styles.priorityPillUnselected
                           ]}
                         >
-                          <Text style={[styles.priorityPillText, isSelected ? { color: colors.text } : { color: "#64748B" }]}>
+                          <Text style={[styles.priorityPillText, isSelected ? { color: colors.text } : { color: "#94A3B8" }]}>
                             {pLevel}
                           </Text>
                         </TouchableOpacity>
@@ -332,20 +350,20 @@ export default function Index() {
           </View>
 
           <TouchableOpacity style={[styles.addMoreButton, isSaving && { opacity: 0.5 }]} onPress={duplicateButton} disabled={isSaving} activeOpacity={0.6}>
-            <Ionicons name="add" size={18} color="#6366F1"/>
-            <Text style={styles.addMoreText}>Add sub-task</Text>
+            <Ionicons name="add-circle" size={20} color="#6366F1"/>
+            <Text style={styles.addMoreText}>Add another task</Text>
           </TouchableOpacity>
 
           <TouchableOpacity style={[styles.submitButton, isSaving && styles.submitButtonDisabled]} onPress={addTask} disabled={isSaving} activeOpacity={0.8}>
             {isSaving ? (
               <>
                 <ActivityIndicator size="small" color="#FFFFFF" />
-                <Text style={styles.submitButtonText}>Saving changes...</Text>
+                <Text style={styles.submitButtonText}>Saving...</Text>
               </>
             ) : (
               <>
-                <Text style={styles.submitButtonText}>Create Tasks</Text>
-                <Ionicons name="paper-plane" size={16} color="#FFFFFF" />
+                <Text style={styles.submitButtonText}>Save Tasks</Text>
+                <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
               </>
             )}
           </TouchableOpacity>
@@ -353,9 +371,9 @@ export default function Index() {
 
         {/* Section Header */}
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Daily Tasks</Text>
+          <Text style={styles.sectionTitle}>Your Schedule</Text>
           <View style={styles.badgeCount}>
-            <Text style={styles.badgeText}>{tasks.length}</Text>
+            <Text style={styles.badgeText}>{tasks.filter(t => t.status !== 'completed').length} left</Text>
           </View>
         </View>
         
@@ -369,26 +387,24 @@ export default function Index() {
               return (
                 <View key={index} style={[styles.taskWrapperBlock, task.status === "completed" && styles.taskCompletedBlock]}>
                   
-                  {/* Task Display Layout Container */}
                   <TouchableOpacity 
                     style={[styles.savedTaskCard, isEditingThisRow && styles.savedTaskCardEditing]} 
                     onPress={() => toggleTaskOptions(index)} 
-                    activeOpacity={isEditingThisRow ? 1 : 0.9}
+                    activeOpacity={isEditingThisRow ? 1 : 0.7}
                   >
                     <TouchableOpacity 
                       onPress={() => !isEditingThisRow && toggleTaskStatus(index)} 
-                      hitSlop={{top: 10, bottom: 10, left: 10, right: 10}}
+                      hitSlop={{top: 15, bottom: 15, left: 15, right: 15}}
                       disabled={isEditingThisRow}
                     >
                       <Ionicons 
                         name={task.status === "completed" ? "checkmark-circle" : "ellipse-outline"} 
-                        size={24} 
+                        size={26} 
                         color={task.status === "completed" ? "#10B981" : "#CBD5E1"} 
                         style={styles.taskIcon} 
                       />
                     </TouchableOpacity>
 
-                    {/* DYNAMIC EDIT VIEW: Layout maps horizontally across parent flex parameters */}
                     {isEditingThisRow ? (
                       <View style={styles.inlineEditFormContainer}>
                         <TextInput
@@ -398,24 +414,22 @@ export default function Index() {
                           autoFocus={true}
                           cursorColor="#6366F1"
                         />
-                        
-                        {/* Corrected Inline Priority Selector Row */}
                         <View style={styles.inlinePriorityRow}>
                           <Text style={styles.inlinePriorityLabel}>Priority:</Text>
                           <View style={styles.pillContainer}>
                             {["P1", "P2", "P3"].map((pLevel) => {
                               const colors = getPriorityStyle(pLevel);
-                              const isSelected = editingPriority === pLevel; // Fixed truthy comparison expression
+                              const isSelected = editingPriority === pLevel; 
                               return (
                                 <TouchableOpacity
                                   key={pLevel}
                                   onPress={() => setEditingPriority(pLevel)}
                                   style={[
                                     styles.priorityPill,
-                                    isSelected ? { backgroundColor: colors.bg, borderColor: colors.text } : styles.priorityPillUnselected
+                                    isSelected ? { backgroundColor: colors.bg, borderColor: colors.border } : styles.priorityPillUnselected
                                   ]}
                                 >
-                                  <Text style={[styles.priorityPillText, isSelected ? { color: colors.text } : { color: "#64748B" }]}>
+                                  <Text style={[styles.priorityPillText, isSelected ? { color: colors.text } : { color: "#94A3B8" }]}>
                                     {pLevel}
                                   </Text>
                                 </TouchableOpacity>
@@ -430,7 +444,6 @@ export default function Index() {
                       </Text>
                     )}
 
-                    {/* Display Badge strictly when view reading matches non-complete status parameters */}
                     {!isEditingThisRow && task.status !== "completed" && (
                       <View style={[styles.savedPriorityBadge, { backgroundColor: badgeColors.bg }]}>
                         <Text style={[styles.savedPriorityText, { color: badgeColors.text }]}>{task.priority || "P2"}</Text>
@@ -438,20 +451,18 @@ export default function Index() {
                     )}
 
                     {!isEditingThisRow && (
-                      <Ionicons name={activeTaskIndex === index ? "chevron-up" : "chevron-down"} size={18} color="#94A3B8" />
+                      <Ionicons name={activeTaskIndex === index ? "chevron-up" : "chevron-down"} size={20} color="#CBD5E1" />
                     )}
                   </TouchableOpacity>
 
-                  {/* Options panel toggle matches specific functional view states */}
+                  {/* Options Panel */}
                   {isEditingThisRow ? (
                     <View style={styles.editControlsContainer}>
-                      <TouchableOpacity style={[styles.inlineActionBtn, styles.saveBtn]} onPress={() => saveTaskEdit(index)}>
-                        <Ionicons name="save-outline" size={14} color="#10B981" />
-                        <Text style={styles.saveBtnText}>Save</Text>
-                      </TouchableOpacity>
                       <TouchableOpacity style={[styles.inlineActionBtn, styles.cancelBtn]} onPress={() => setEditingIndex(null)}>
-                        <Ionicons name="close-outline" size={14} color="#64748B" />
                         <Text style={styles.cancelBtnText}>Cancel</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={[styles.inlineActionBtn, styles.saveBtn]} onPress={() => saveTaskEdit(index)}>
+                        <Text style={styles.saveBtnText}>Save Changes</Text>
                       </TouchableOpacity>
                     </View>
                   ) : (
@@ -459,31 +470,22 @@ export default function Index() {
                       <View style={styles.optionsContainer}>
                         <TouchableOpacity style={[styles.optionItem, task.status === "completed" && { backgroundColor: '#FEF3C7' }]} onPress={() => toggleTaskStatus(index)}>
                           <Ionicons 
-                            name={task.status === "completed" ? "refresh-circle-outline" : "checkmark-done-circle-outline"} 
-                            size={16} 
+                            name={task.status === "completed" ? "refresh" : "checkmark"} 
+                            size={18} 
                             color={task.status === "completed" ? "#D97706" : "#10B981"} 
                           />
                           <Text style={[styles.optionText, task.status === "completed" ? { color: "#D97706" } : { color: "#10B981" }]}>
-                            {task.status === "completed" ? "Undo" : "Complete"}
+                            {task.status === "completed" ? "Undo" : "Done"}
                           </Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity style={styles.optionItem} onPress={() => startEditing(index, task.text, task.priority)}>
-                          <Ionicons name="create-outline" size={16} color="#475569" />
+                          <Ionicons name="pencil" size={18} color="#475569" />
                           <Text style={styles.optionText}>Edit</Text>
                         </TouchableOpacity>
-                        
-                        <TouchableOpacity style={styles.optionItem}>
-                          <Ionicons name="repeat-outline" size={16} color="#475569" />
-                          <Text style={styles.optionText}>Repeat</Text>
-                        </TouchableOpacity>
 
-                        <TouchableOpacity style={styles.optionItem}>
-                          <Ionicons name="notifications-outline" size={16} color="#475569" />
-                          <Text style={styles.optionText}>Reminder</Text>
-                        </TouchableOpacity>
                         <TouchableOpacity style={[styles.optionItem, styles.deleteOption]} onPress={() => deleteTasks(index)}>
-                          <Ionicons name="trash-outline" size={16} color="#EF4444" />
+                          <Ionicons name="trash" size={18} color="#EF4444" />
                           <Text style={[styles.optionText, styles.deleteOptionText]}>Delete</Text>
                         </TouchableOpacity>
                       </View>
@@ -495,10 +497,10 @@ export default function Index() {
           ) : (
             <View style={styles.emptyState}>
               <View style={styles.emptyIconContainer}>
-                <Ionicons name="sparkles-outline" size={32} color="#6366F1" />
+                <Ionicons name="cafe-outline" size={36} color="#6366F1" />
               </View>
-              <Text style={styles.emptyTitle}>Clear schedule</Text>
-              <Text style={styles.emptyText}>Nothing planned yet. Enter items above to map out your day.</Text>
+              <Text style={styles.emptyTitle}>You're all caught up!</Text>
+              <Text style={styles.emptyText}>Add some tasks above to kickstart your productivity today.</Text>
             </View>
           )}
         </View>
@@ -510,56 +512,78 @@ export default function Index() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#F8FAFC", 
+    backgroundColor: "#F4F6F9", 
     paddingTop: Platform.OS === "android" ? StatusBar.currentHeight : 0,
   },
   scrollContainer: {
     paddingHorizontal: 20,
-    paddingBottom: 40,
+    paddingBottom: 60,
   },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "center",
-    marginTop: 20, 
-    marginBottom: 28,
+    alignItems: "flex-end",
+    marginTop: 24, 
+    marginBottom: 30,
+  },
+  headerTextContainer: {
+    flex: 1,
+  },
+  headerActions: {
+    flexDirection: "row",
+    gap: 10,
   },
   greeting: {
-    fontSize: 14,
+    fontSize: 15,
     color: "#64748B",
-    fontWeight: "500",
+    fontWeight: "600",
+    marginBottom: 2,
   },
   heading: {
-    fontSize: 28,
+    fontSize: 30,
     fontWeight: "800",
     color: "#0F172A",
     letterSpacing: -0.5,
   },
-  logoutIconButton: {
+  iconButton: {
     backgroundColor: "#FFFFFF",
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+    width: 42,
+    height: 42,
+    borderRadius: 12,
     justifyContent: "center",
     alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  iconButtonLogout: {
+    backgroundColor: "#FEF2F2",
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    justifyContent: "center",
+    alignItems: "center",
   },
   inputCard: {
     backgroundColor: "#FFFFFF",
-    padding: 20,
+    padding: 22,
     borderRadius: 24,
-    marginBottom: 28,
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
+    marginBottom: 32,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 12,
+    elevation: 3,
   },
   cardLabel: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: "700",
     color: "#475569",
     marginBottom: 16,
     textTransform: "uppercase",
-    letterSpacing: 0.5,
+    letterSpacing: 0.8,
   },
   card: {
     gap: 16,
@@ -568,25 +592,24 @@ const styles = StyleSheet.create({
     backgroundColor: "#F8FAFC",
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: "#E2E8F0",
-    padding: 12,
-    gap: 10,
+    borderColor: "#F1F5F9",
+    padding: 14,
+    gap: 12,
   },
   inputWrapper: {
     flexDirection: "row",
     alignItems: "center",
-    paddingRight: 4,
   },
   numberBadge: {
-    width: 26,
-    height: 26,
+    width: 28,
+    height: 28,
     borderRadius: 8,
     backgroundColor: "#EEF2FF",
     justifyContent: "center",
     alignItems: "center",
   },
   numberText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: "700",
     color: "#6366F1",
   },
@@ -594,12 +617,12 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 8,
     paddingHorizontal: 12,
-    fontSize: 15,
+    fontSize: 16,
     color: "#0F172A",
     fontWeight: "500",
   },
   removeButton: {
-    padding: 6,
+    padding: 4,
   },
   removeButtonPlaceholder: {
     width: 30, 
@@ -609,11 +632,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     borderTopWidth: 1,
-    borderTopColor: "#E2E8F0",
-    paddingTop: 10,
+    borderTopColor: "#F1F5F9",
+    paddingTop: 12,
   },
   priorityLabel: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: "600",
     color: "#64748B",
   },
@@ -622,8 +645,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   priorityPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
   },
@@ -638,54 +661,53 @@ const styles = StyleSheet.create({
   addMoreButton: {
     flexDirection: "row",
     alignItems: "center",
-    marginTop: 16,
+    marginTop: 20,
     marginBottom: 20,
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 12,
     backgroundColor: "#F5F3FF",
     alignSelf: "flex-start",
   },
   addMoreText: {
     color: "#6366F1",
     fontSize: 14,
-    fontWeight: "600",
-    marginLeft: 4,
+    fontWeight: "700",
+    marginLeft: 6,
   },
   submitButton: {
     backgroundColor: "#6366F1",
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
-    paddingVertical: 14,
-    borderRadius: 14,
+    paddingVertical: 16,
+    borderRadius: 16,
     gap: 8,
   },
   submitButtonDisabled: {
-    backgroundColor: "#9333EA",
-    opacity: 0.6,
+    backgroundColor: "#A5B4FC",
   },
   submitButtonText: {
     color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "600",
+    fontSize: 16,
+    fontWeight: "700",
   },
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
     marginBottom: 16,
-    gap: 8,
+    gap: 10,
   },
   sectionTitle: {
-    fontSize: 20,
-    fontWeight: "700",
+    fontSize: 22,
+    fontWeight: "800",
     color: "#0F172A",
   },
   badgeCount: {
     backgroundColor: "#E2E8F0",
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
   },
   badgeText: {
     color: "#475569",
@@ -693,51 +715,55 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   tasksContainer: {
-    gap: 12,
+    gap: 14,
   },
   taskWrapperBlock: {
     backgroundColor: "#FFFFFF",
-    borderRadius: 16,
+    borderRadius: 20,
     borderWidth: 1,
-    borderColor: "#E2E8F0",
+    borderColor: "#F1F5F9",
     overflow: "hidden",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.03,
+    shadowRadius: 8,
+    elevation: 2,
   },
   taskCompletedBlock: {
     borderColor: "#D1FAE5",
-    backgroundColor: "#F0FDF4",
+    backgroundColor: "#F8FAFC",
   },
   savedTaskCard: {
     flexDirection: "row",
     alignItems: "center",
-    padding: 16,
+    padding: 18,
   },
   savedTaskCardEditing: {
     alignItems: "flex-start",
   },
   taskIcon: {
-    marginRight: 12,
-    marginTop: Platform.OS === "ios" ? 2 : 4,
+    marginRight: 14,
   },
   savedTaskText: {
     flex: 1,
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: "500",
-    color: "#334155",
-    lineHeight: 20,
+    color: "#1E293B",
+    lineHeight: 22,
   },
   inlineEditFormContainer: {
     flex: 1,
-    gap: 12,
+    gap: 14,
     paddingRight: 4,
   },
   inlineEditInput: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: "500",
     color: "#0F172A",
-    backgroundColor: "#F1F5F9",
-    borderRadius: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
+    backgroundColor: "#F8FAFC",
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
     borderWidth: 1,
     borderColor: "#CBD5E1",
     width: "100%",
@@ -748,7 +774,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   inlinePriorityLabel: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: "600",
     color: "#64748B",
   },
@@ -757,10 +783,10 @@ const styles = StyleSheet.create({
     textDecorationLine: "line-through",
   },
   savedPriorityBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    marginRight: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    marginRight: 12,
   },
   savedPriorityText: {
     fontSize: 11,
@@ -768,11 +794,12 @@ const styles = StyleSheet.create({
   },
   optionsContainer: {
     flexDirection: "row",
-    justifyContent: "space-around",
+    justifyContent: "space-between",
     borderTopWidth: 1,
     borderTopColor: "#F1F5F9",
     backgroundColor: "#F8FAFC",
-    paddingVertical: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
   },
   editControlsContainer: {
     flexDirection: "row",
@@ -781,46 +808,41 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: "#F1F5F9",
     backgroundColor: "#F8FAFC",
-    paddingVertical: 10,
+    paddingVertical: 12,
     paddingHorizontal: 16,
   },
   inlineActionBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingVertical: 6,
+    paddingVertical: 8,
     paddingHorizontal: 16,
-    borderRadius: 8,
-    borderWidth: 1,
+    borderRadius: 10,
   },
   saveBtn: {
-    backgroundColor: "#DCFCE7",
-    borderColor: "#10B981",
+    backgroundColor: "#6366F1",
   },
   saveBtnText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: "700",
-    color: "#16A34A",
+    color: "#FFFFFF",
   },
   cancelBtn: {
-    backgroundColor: "#FFFFFF",
-    borderColor: "#E2E8F0",
+    backgroundColor: "#E2E8F0",
   },
   cancelBtnText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: "600",
-    color: "#64748B",
+    color: "#475569",
   },
   optionItem: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingVertical: 6,
-    paddingHorizontal: 6,
-    borderRadius: 8,
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: "#FFFFFF",
   },
   optionText: {
-    fontSize: 11,
+    fontSize: 13,
     fontWeight: "600",
     color: "#475569",
   },
@@ -833,37 +855,39 @@ const styles = StyleSheet.create({
   emptyState: {
     alignItems: "center",
     justifyContent: "center",
-    paddingVertical: 40,
+    paddingVertical: 50,
     paddingHorizontal: 20,
     backgroundColor: "#FFFFFF",
-    borderRadius: 20,
+    borderRadius: 24,
     borderWidth: 1,
-    borderColor: "#E2E8F0",
+    borderColor: "#F1F5F9",
+    marginTop: 10,
   },
   emptyIconContainer: {
-    width: 60,
-    height: 60,
-    borderRadius: 30,
+    width: 70,
+    height: 70,
+    borderRadius: 35,
     backgroundColor: "#EEF2FF",
     alignItems: "center",
     justifyContent: "center",
-    marginBottom: 14,
+    marginBottom: 16,
   },
   emptyTitle: {
     color: "#0F172A",
-    fontSize: 16,
-    fontWeight: "700",
-    marginBottom: 4,
+    fontSize: 18,
+    fontWeight: "800",
+    marginBottom: 8,
   },
   emptyText: {
     color: "#64748B",
-    fontSize: 14,
+    fontSize: 15,
     textAlign: "center",
-    lineHeight: 20,
+    lineHeight: 22,
+    paddingHorizontal: 20,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.3)",
+    backgroundColor: "rgba(15, 23, 42, 0.4)",
     justifyContent: "center",
     alignItems: "center",
     padding: 24,
@@ -891,28 +915,28 @@ const styles = StyleSheet.create({
   },
   modalTitle: {
     fontSize: 18,
-    fontWeight: "700",
+    fontWeight: "800",
     color: "#0F172A",
     marginBottom: 6,
     textAlign: "center",
   },
   modalMessage: {
-    fontSize: 14,
+    fontSize: 15,
     color: "#64748B",
     textAlign: "center",
-    lineHeight: 20,
-    marginBottom: 20,
+    lineHeight: 22,
+    marginBottom: 24,
   },
   modalButton: {
     width: "100%",
-    paddingVertical: 12,
-    borderRadius: 12,
+    paddingVertical: 14,
+    borderRadius: 14,
     backgroundColor: "#6366F1",
     alignItems: "center",
   },
   modalButtonText: {
     color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "600",
+    fontSize: 15,
+    fontWeight: "700",
   },
 });
