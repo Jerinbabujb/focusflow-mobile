@@ -11,22 +11,34 @@ import {
   ActivityIndicator,
   Modal,
   LayoutAnimation,
-  UIManager
+  UIManager,
+  Switch // <-- Added Switch for the Alarm option
 } from "react-native";
 import { signOut } from "firebase/auth";
 import { auth, db } from "../../firebaseConfig"; 
 import { useRootNavigationState, useRouter } from "expo-router";
-import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc, arrayUnion } from "firebase/firestore";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from 'react-native-safe-area-context';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import * as Notifications from 'expo-notifications'; // <-- Imported Notifications
 
 // Enable LayoutAnimation for Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
+// Set up how notifications should behave when the app is open
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
+
 export default function Index() {
-  const [inputs, setInputs] = useState([{ text: "", priority: "P2" }]);
+  const [inputs, setInputs] = useState([{ text: "", priority: "P2" , time:""}]);
   const [name, setName] = useState("");
   const [tasks, setTasks] = useState([]); 
   const [isSaving, setIsSaving] = useState(false); 
@@ -36,6 +48,14 @@ export default function Index() {
   const [editingIndex, setEditingIndex] = useState(null);
   const [editingText, setEditingText] = useState("");
   const [editingPriority, setEditingPriority] = useState("");
+
+  // --- REMINDER STATES ---
+  const [reminderModalVisible, setReminderModalVisible] = useState(false);
+  const [reminderIndex, setReminderIndex] = useState(null);
+  const [reminderDate, setReminderDate] = useState(new Date());
+  const [showPicker, setShowPicker] = useState(false);
+  const [pickerMode, setPickerMode] = useState('date');
+  const [isAlarmEnabled, setIsAlarmEnabled] = useState(true); // <-- State for the alarm toggle
 
   // Custom Modern Alert State
   const [alertVisible, setAlertVisible] = useState(false);
@@ -51,6 +71,20 @@ export default function Index() {
   };
 
   useEffect(() => {
+    // Request Notification Permissions on Mount
+    const requestPermissions = async () => {
+      const { status: existingStatus } = await Notifications.getPermissionsAsync();
+      let finalStatus = existingStatus;
+      if (existingStatus !== 'granted') {
+        const { status } = await Notifications.requestPermissionsAsync();
+        finalStatus = status;
+      }
+      if (finalStatus !== 'granted') {
+        console.log('Failed to get push token for push notification!');
+      }
+    };
+    requestPermissions();
+
     const fetchData = async () => {
       if (!rootNavigationState?.key) return;
       try {
@@ -68,12 +102,33 @@ export default function Index() {
           
           const taskRef = doc(db, "tasks", user.uid);
           const taskSnap = await getDoc(taskRef);
-          
+
           if (taskSnap.exists() && taskSnap.data().tasks) {
-            const formattedTasks = taskSnap.data().tasks.map(task => 
-              typeof task === "string" ? { text: task, status: "pending", priority: "P2" } : task
+            const formattedTasks = taskSnap.data().tasks.map((task) =>
+              typeof task === "string"
+                ? { text: task, status: "pending", priority: "P2", time: new Date().toISOString() }
+                : task
             );
-            setTasks(formattedTasks);
+
+            const startOfToday = new Date();
+            startOfToday.setHours(0, 0, 0, 0);
+
+            const endOfToday = new Date(startOfToday);
+            endOfToday.setDate(endOfToday.getDate() + 1);
+            endOfToday.setMilliseconds(endOfToday.getMilliseconds() - 1);
+
+            const activeTasks = formattedTasks.filter((task) => {
+              const contentDate = new Date(task.time);
+              const isToday = contentDate >= startOfToday && contentDate <= endOfToday;
+              const isBeforeToday = contentDate < startOfToday;
+              const isCompleted = task.status === "completed";
+
+              if (isToday) return true;
+              if (isBeforeToday && !isCompleted) return true;
+              return false;
+            });
+
+            setTasks(activeTasks);
           }
         }
       } catch (error) {
@@ -121,19 +176,19 @@ export default function Index() {
       const newTasksFormatted = validInputs.map(item => ({
         text: item.text.trim(),
         status: "pending",
-        priority: item.priority
+        priority: item.priority,
+        time: new Date().toISOString()
       }));
-
-      const updateTasks = [...tasks, ...newTasksFormatted];
       
       await setDoc(doc(db, "tasks", user.uid), {
-        tasks: updateTasks,
-        createdAt: new Date(),
-      });
+        tasks: arrayUnion(...newTasksFormatted), 
+        lastUpdated: new Date().toISOString(),
+      }, { merge: true });
+      const updateTasks = [...tasks, ...newTasksFormatted];
       
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setTasks(updateTasks);
-      setInputs([{ text: "", priority: "P2" }]); 
+      setInputs([{ text: "", priority: "P2", time:""}]); 
       showAlert("Success", `Saved ${validInputs.length} new tasks!`, "success");
     } catch (error) {
       showAlert("Error", error.message, "danger");
@@ -149,6 +204,11 @@ export default function Index() {
       
       updatedTasks[index].status = updatedTasks[index].status === "completed" ? "pending" : "completed";
       
+      // If task is completed, cancel its pending notification
+      if (updatedTasks[index].status === "completed" && updatedTasks[index].notificationId) {
+        await Notifications.cancelScheduledNotificationAsync(updatedTasks[index].notificationId);
+      }
+
       await updateDoc(taskRef, { tasks: updatedTasks });
       setTasks(updatedTasks);
       
@@ -195,6 +255,12 @@ export default function Index() {
     try {
       const deleteRef = doc(db, "tasks", user.uid);
       const currentTasks = [...tasks];
+      
+      // Cancel notification if it exists before deleting
+      if (currentTasks[index].notificationId) {
+        await Notifications.cancelScheduledNotificationAsync(currentTasks[index].notificationId);
+      }
+
       currentTasks.splice(index, 1);
       
       await updateDoc(deleteRef, { tasks: currentTasks });
@@ -206,6 +272,105 @@ export default function Index() {
       showAlert("Error deleting", error.message, "danger");
     }
   };
+
+  // --- REMINDER LOGIC ---
+  const openReminderModal = (index) => {
+    setReminderIndex(index);
+    const existingReminder = tasks[index].reminderTime ? new Date(tasks[index].reminderTime) : new Date();
+    setReminderDate(existingReminder);
+    setIsAlarmEnabled(tasks[index].isAlarm || false); // Load previous preference
+    setReminderModalVisible(true);
+    setActiveTaskIndex(null); 
+  };
+
+  const handleDateChange = (event, selectedDate) => {
+    if (Platform.OS === 'android') {
+      setShowPicker(false);
+    }
+    if (selectedDate) {
+      setReminderDate(selectedDate);
+    }
+  };
+
+  const triggerPicker = (mode) => {
+    setPickerMode(mode);
+    setShowPicker(true);
+  };
+
+  const saveReminder = async () => {
+  // Check if the selected time is in the past
+  if (reminderDate <= new Date()) {
+    showAlert("Invalid Time", "Please select a future date and time.", "warning");
+    return;
+  }
+
+  try {
+    const taskRef = doc(db, "tasks", user.uid);
+    const updatedTasks = [...tasks];
+    const task = updatedTasks[reminderIndex];
+
+    // Cancel old notification if one exists for this task
+    if (task.notificationId) {
+      await Notifications.cancelScheduledNotificationAsync(task.notificationId);
+    }
+
+    // 1. Calculate seconds from now until the reminder date
+    const now = new Date().getTime();
+    const targetTime = reminderDate.getTime();
+    const secondsToTrigger = Math.max(1, Math.floor((targetTime - now) / 1000)); // Ensure at least 1 second
+
+    // 2. Schedule the new Notification using the correct trigger shape
+  const notificationId = await Notifications.scheduleNotificationAsync({
+  content: {
+    title: "Task Reminder ⏰",
+    body: task.text,
+    
+    // 🔊 SOUND & PRIORITY
+    sound: isAlarmEnabled ? true : false, 
+    priority: isAlarmEnabled 
+      ? Notifications.AndroidNotificationPriority.HIGH 
+      : Notifications.AndroidNotificationPriority.DEFAULT,
+
+    // 📱 BADGE & DATA
+    badge: 1, // Increments the app icon badge number (iOS/Android supported launchers)
+    data: { taskId: task.id, customPayload: "any_extra_data" }, // Deep-linking data when tapped
+
+    // 🤖 ANDROID-SPECIFIC ENHANCEMENTS
+    ...(Platform.OS === 'android' && {
+      channelId: isAlarmEnabled ? 'alarm-channel' : 'reminder-channel', // Pairs with your created channels
+      vibrate: isAlarmEnabled ? [0, 250, 250, 250] : [0, 100], // Custom vibration pattern [delay, vibrate, sleep, vibrate...]
+      sticky: isAlarmEnabled ? true : false, // If true, the user cannot swipe it away easily
+      color: '#FF231F7C', // Changes the tint color of the notification icon/accent on Android
+    }),
+
+    // 🍏 IOS-SPECIFIC ENHANCEMENTS
+    ...(Platform.OS === 'ios' && {
+      categoryIdentifier: 'reminder-actions', // Ties into interactive notification buttons
+      subtitle: task.category || "Task", // Adds a secondary, smaller bold headline below the title
+    }),
+  },
+  trigger: {
+    // Expo prefers the string literal 'timeInterval' over SchedulableTriggerInputTypes
+    type: 'timeInterval', 
+    seconds: secondsToTrigger,
+    repeats: false, // Set to true if you want this exact interval to repeat indefinitely
+  },
+});
+    
+    // Save data to Firebase
+    updatedTasks[reminderIndex].reminderTime = reminderDate.toISOString();
+    updatedTasks[reminderIndex].isAlarm = isAlarmEnabled;
+    updatedTasks[reminderIndex].notificationId = notificationId; 
+
+    await updateDoc(taskRef, { tasks: updatedTasks });
+    setTasks(updatedTasks);
+    setReminderModalVisible(false);
+    showAlert("Reminder Set", "You will be notified at the selected time.", "success");
+  } catch (error) {
+    showAlert("Error", "Failed to schedule reminder.", "danger");
+    console.log(error);
+  }
+};
 
   const logout = async () => {
     try {
@@ -267,6 +432,68 @@ export default function Index() {
             >
               <Text style={styles.modalButtonText}>Dismiss</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Reminder Picker Modal */}
+      <Modal animationType="fade" transparent={true} visible={reminderModalVisible} onRequestClose={() => setReminderModalVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={[styles.modalIconContainer, { backgroundColor: "#EEF2FF" }]}>
+              <Ionicons name="notifications" size={32} color="#6366F1" />
+            </View>
+            <Text style={styles.modalTitle}>Set Reminder</Text>
+            <Text style={styles.modalMessage}>When would you like to be notified?</Text>
+
+            <View style={styles.dateTimeContainer}>
+              <TouchableOpacity style={styles.dateTimeButton} onPress={() => triggerPicker('date')}>
+                <Ionicons name="calendar" size={20} color="#64748B" />
+                <Text style={styles.dateTimeText}>{reminderDate.toLocaleDateString()}</Text>
+              </TouchableOpacity>
+              
+              <TouchableOpacity style={styles.dateTimeButton} onPress={() => triggerPicker('time')}>
+                <Ionicons name="time" size={20} color="#64748B" />
+                <Text style={styles.dateTimeText}>
+                  {reminderDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {(showPicker || Platform.OS === 'ios') && (
+              <DateTimePicker
+                value={reminderDate}
+                mode={pickerMode}
+                is24Hour={false}
+                display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                onChange={handleDateChange}
+                style={Platform.OS === 'ios' ? { width: '100%', marginBottom: 10 } : {}}
+              />
+            )}
+
+            {/* Toggle Switch for Alarm Sound */}
+            <View style={styles.toggleContainer}>
+              <View style={styles.toggleTextContainer}>
+                <Text style={styles.toggleLabel}>Play alarm sound</Text>
+                <Text style={styles.toggleSubtext}>Will ring when notification appears</Text>
+              </View>
+              <Switch
+                trackColor={{ false: "#CBD5E1", true: "#818CF8" }}
+                thumbColor={isAlarmEnabled ? "#6366F1" : "#F8FAFC"}
+                ios_backgroundColor="#CBD5E1"
+                onValueChange={() => setIsAlarmEnabled(!isAlarmEnabled)}
+                value={isAlarmEnabled}
+              />
+            </View>
+
+            <View style={styles.editControlsContainerModal}>
+              <TouchableOpacity style={[styles.inlineActionBtn, styles.cancelBtn, { flex: 1 }]} onPress={() => setReminderModalVisible(false)}>
+                <Text style={[styles.cancelBtnText, { textAlign: 'center' }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.inlineActionBtn, styles.saveBtn, { flex: 1 }]} onPress={saveReminder}>
+                <Text style={[styles.saveBtnText, { textAlign: 'center' }]}>Save Reminder</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -439,9 +666,19 @@ export default function Index() {
                         </View>
                       </View>
                     ) : (
-                      <Text style={[styles.savedTaskText, task.status === "completed" && styles.savedTaskTextCompleted]}>
-                        {task.text}
-                      </Text>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.savedTaskText, task.status === "completed" && styles.savedTaskTextCompleted]}>
+                          {task.text}
+                        </Text>
+                        {task.reminderTime && task.status !== "completed" && (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
+                            <Ionicons name={task.isAlarm ? "notifications" : "notifications-off"} size={12} color={task.isAlarm ? "#6366F1" : "#94A3B8"} />
+                            <Text style={{ fontSize: 11, color: "#64748B", marginLeft: 4 }}>
+                              {new Date(task.reminderTime).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
                     )}
 
                     {!isEditingThisRow && task.status !== "completed" && (
@@ -482,6 +719,11 @@ export default function Index() {
                         <TouchableOpacity style={styles.optionItem} onPress={() => startEditing(index, task.text, task.priority)}>
                           <Ionicons name="pencil" size={18} color="#475569" />
                           <Text style={styles.optionText}>Edit</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity style={styles.optionItem} onPress={() => openReminderModal(index)}>
+                          <Ionicons name="notifications-outline" size={18} color="#475569" />
+                          <Text style={styles.optionText}>Reminder</Text>
                         </TouchableOpacity>
 
                         <TouchableOpacity style={[styles.optionItem, styles.deleteOption]} onPress={() => deleteTasks(index)}>
@@ -811,6 +1053,13 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 16,
   },
+  editControlsContainerModal: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: 12,
+    width: "100%",
+    marginTop: 10,
+  },
   inlineActionBtn: {
     paddingVertical: 8,
     paddingHorizontal: 16,
@@ -938,5 +1187,54 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontSize: 15,
     fontWeight: "700",
+  },
+  dateTimeContainer: {
+    flexDirection: 'row',
+    gap: 12,
+    width: '100%',
+    marginBottom: 16,
+  },
+  dateTimeButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 6,
+  },
+  dateTimeText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  toggleContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    width: '100%',
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    marginBottom: 16,
+  },
+  toggleTextContainer: {
+    flex: 1,
+  },
+  toggleLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 2,
+  },
+  toggleSubtext: {
+    fontSize: 12,
+    color: '#64748B',
   },
 });
