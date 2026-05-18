@@ -12,7 +12,7 @@ import {
   Modal,
   LayoutAnimation,
   UIManager,
-  Switch // <-- Added Switch for the Alarm option
+  Switch 
 } from "react-native";
 import { signOut } from "firebase/auth";
 import { auth, db } from "../../firebaseConfig"; 
@@ -21,7 +21,7 @@ import { doc, getDoc, setDoc, updateDoc, arrayUnion } from "firebase/firestore";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import * as Notifications from 'expo-notifications'; // <-- Imported Notifications
+import * as Notifications from 'expo-notifications'; 
 
 // Enable LayoutAnimation for Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -31,7 +31,8 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 // Set up how notifications should behave when the app is open
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList : true,
     shouldPlaySound: true,
     shouldSetBadge: false,
   }),
@@ -55,7 +56,7 @@ export default function Index() {
   const [reminderDate, setReminderDate] = useState(new Date());
   const [showPicker, setShowPicker] = useState(false);
   const [pickerMode, setPickerMode] = useState('date');
-  const [isAlarmEnabled, setIsAlarmEnabled] = useState(true); // <-- State for the alarm toggle
+  const [isAlarmEnabled, setIsAlarmEnabled] = useState(true); 
 
   // Custom Modern Alert State
   const [alertVisible, setAlertVisible] = useState(false);
@@ -71,8 +72,8 @@ export default function Index() {
   };
 
   useEffect(() => {
-    // Request Notification Permissions on Mount
-    const requestPermissions = async () => {
+    // Request Notification Permissions & Register Native Channels on Mount
+    const requestPermissionsAndSetupChannels = async () => {
       const { status: existingStatus } = await Notifications.getPermissionsAsync();
       let finalStatus = existingStatus;
       if (existingStatus !== 'granted') {
@@ -81,9 +82,29 @@ export default function Index() {
       }
       if (finalStatus !== 'granted') {
         console.log('Failed to get push token for push notification!');
+        return;
+      }
+
+      // Create channels globally so Android OS knows how to behave when a notification is thrown
+      if (Platform.OS === 'android') {
+        await Notifications.setNotificationChannelAsync('alarm-channel', {
+          name: 'Task Alarms (Loud)',
+          importance: Notifications.AndroidImportance.MAX, // Pops up on screen & wakes phone
+          vibrationPattern: [0, 500, 250, 500, 250, 500], // Aggressive vibration pattern
+          lightColor: '#6366F1',
+          sound: 'default', // Plays default device alarm ring instead of silent update
+          bypassDnd: true,  // Breaks through Do Not Disturb
+        });
+
+        await Notifications.setNotificationChannelAsync('reminder-channel', {
+          name: 'Standard Reminders',
+          importance: Notifications.AndroidImportance.DEFAULT,
+          sound: 'default',
+        });
       }
     };
-    requestPermissions();
+    
+    requestPermissionsAndSetupChannels();
 
     const fetchData = async () => {
       if (!rootNavigationState?.key) return;
@@ -204,7 +225,6 @@ export default function Index() {
       
       updatedTasks[index].status = updatedTasks[index].status === "completed" ? "pending" : "completed";
       
-      // If task is completed, cancel its pending notification
       if (updatedTasks[index].status === "completed" && updatedTasks[index].notificationId) {
         await Notifications.cancelScheduledNotificationAsync(updatedTasks[index].notificationId);
       }
@@ -256,7 +276,6 @@ export default function Index() {
       const deleteRef = doc(db, "tasks", user.uid);
       const currentTasks = [...tasks];
       
-      // Cancel notification if it exists before deleting
       if (currentTasks[index].notificationId) {
         await Notifications.cancelScheduledNotificationAsync(currentTasks[index].notificationId);
       }
@@ -278,7 +297,7 @@ export default function Index() {
     setReminderIndex(index);
     const existingReminder = tasks[index].reminderTime ? new Date(tasks[index].reminderTime) : new Date();
     setReminderDate(existingReminder);
-    setIsAlarmEnabled(tasks[index].isAlarm || false); // Load previous preference
+    setIsAlarmEnabled(tasks[index].isAlarm !== undefined ? tasks[index].isAlarm : true); 
     setReminderModalVisible(true);
     setActiveTaskIndex(null); 
   };
@@ -298,79 +317,67 @@ export default function Index() {
   };
 
   const saveReminder = async () => {
-  // Check if the selected time is in the past
-  if (reminderDate <= new Date()) {
-    showAlert("Invalid Time", "Please select a future date and time.", "warning");
-    return;
-  }
-
-  try {
-    const taskRef = doc(db, "tasks", user.uid);
-    const updatedTasks = [...tasks];
-    const task = updatedTasks[reminderIndex];
-
-    // Cancel old notification if one exists for this task
-    if (task.notificationId) {
-      await Notifications.cancelScheduledNotificationAsync(task.notificationId);
+    if (reminderDate <= new Date()) {
+      showAlert("Invalid Time", "Please select a future date and time.", "warning");
+      return;
     }
 
-    // 1. Calculate seconds from now until the reminder date
-    const now = new Date().getTime();
-    const targetTime = reminderDate.getTime();
-    const secondsToTrigger = Math.max(1, Math.floor((targetTime - now) / 1000)); // Ensure at least 1 second
+    try {
+      const taskRef = doc(db, "tasks", user.uid);
+      const updatedTasks = [...tasks];
+      const task = updatedTasks[reminderIndex];
 
-    // 2. Schedule the new Notification using the correct trigger shape
-  const notificationId = await Notifications.scheduleNotificationAsync({
-  content: {
-    title: "Task Reminder ⏰",
-    body: task.text,
-    
-    // 🔊 SOUND & PRIORITY
-    sound: isAlarmEnabled ? true : false, 
-    priority: isAlarmEnabled 
-      ? Notifications.AndroidNotificationPriority.HIGH 
-      : Notifications.AndroidNotificationPriority.DEFAULT,
+      if (task.notificationId) {
+        await Notifications.cancelScheduledNotificationAsync(task.notificationId);
+      }
 
-    // 📱 BADGE & DATA
-    badge: 1, // Increments the app icon badge number (iOS/Android supported launchers)
-    data: { taskId: task.id, customPayload: "any_extra_data" }, // Deep-linking data when tapped
+      const now = new Date().getTime();
+      const targetTime = reminderDate.getTime();
+      const secondsToTrigger = Math.max(1, Math.floor((targetTime - now) / 1000));
 
-    // 🤖 ANDROID-SPECIFIC ENHANCEMENTS
-    ...(Platform.OS === 'android' && {
-      channelId: isAlarmEnabled ? 'alarm-channel' : 'reminder-channel', // Pairs with your created channels
-      vibrate: isAlarmEnabled ? [0, 250, 250, 250] : [0, 100], // Custom vibration pattern [delay, vibrate, sleep, vibrate...]
-      sticky: isAlarmEnabled ? true : false, // If true, the user cannot swipe it away easily
-      color: '#FF231F7C', // Changes the tint color of the notification icon/accent on Android
-    }),
+      const notificationId = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: "Task Reminder ⏰",
+          body: task.text,
+          sound: isAlarmEnabled ? true : false, 
+          priority: isAlarmEnabled 
+            ? Notifications.AndroidNotificationPriority.MAX 
+            : Notifications.AndroidNotificationPriority.DEFAULT,
+          badge: 1,
+          data: { taskId: task.id || String(reminderIndex), customPayload: "alarm_triggered" },
 
-    // 🍏 IOS-SPECIFIC ENHANCEMENTS
-    ...(Platform.OS === 'ios' && {
-      categoryIdentifier: 'reminder-actions', // Ties into interactive notification buttons
-      subtitle: task.category || "Task", // Adds a secondary, smaller bold headline below the title
-    }),
-  },
-  trigger: {
-    // Expo prefers the string literal 'timeInterval' over SchedulableTriggerInputTypes
-    type: 'timeInterval', 
-    seconds: secondsToTrigger,
-    repeats: false, // Set to true if you want this exact interval to repeat indefinitely
-  },
-});
-    
-    // Save data to Firebase
-    updatedTasks[reminderIndex].reminderTime = reminderDate.toISOString();
-    updatedTasks[reminderIndex].isAlarm = isAlarmEnabled;
-    updatedTasks[reminderIndex].notificationId = notificationId; 
+          ...(Platform.OS === 'android' && {
+            channelId: isAlarmEnabled ? 'alarm-channel' : 'reminder-channel', 
+            vibrate: isAlarmEnabled ? [0, 500, 250, 500] : [0, 100], 
+            sticky: isAlarmEnabled ? true : false, 
+            color: '#6366F1', 
+          }),
 
-    await updateDoc(taskRef, { tasks: updatedTasks });
-    setTasks(updatedTasks);
-    setReminderModalVisible(false);
-    showAlert("Reminder Set", "You will be notified at the selected time.", "success");
-  } catch (error) {
-    showAlert("Error", "Failed to schedule reminder.", "danger");
-    console.log(error);
-  }
-};
+          ...(Platform.OS === 'ios' && {
+            categoryIdentifier: 'reminder-actions', 
+            subtitle: task.priority ? `${task.priority} Priority Task` : "Task", 
+          }),
+        },
+        trigger: {
+          type: 'timeInterval', 
+          seconds: secondsToTrigger,
+          repeats: false, 
+        },
+      });
+      
+      updatedTasks[reminderIndex].reminderTime = reminderDate.toISOString();
+      updatedTasks[reminderIndex].isAlarm = isAlarmEnabled;
+      updatedTasks[reminderIndex].notificationId = notificationId; 
+
+      await updateDoc(taskRef, { tasks: updatedTasks });
+      setTasks(updatedTasks);
+      setReminderModalVisible(false);
+      showAlert("Reminder Set", "You will be notified at the selected time.", "success");
+    } catch (error) {
+      showAlert("Error", "Failed to schedule reminder.", "danger");
+      console.log(error);
+    }
+  };
 
   const logout = async () => {
     try {
@@ -472,7 +479,7 @@ export default function Index() {
             )}
 
             {/* Toggle Switch for Alarm Sound */}
-            <View style={styles.toggleContainer}>
+            {/* <View style={styles.toggleContainer}>
               <View style={styles.toggleTextContainer}>
                 <Text style={styles.toggleLabel}>Play alarm sound</Text>
                 <Text style={styles.toggleSubtext}>Will ring when notification appears</Text>
@@ -484,7 +491,7 @@ export default function Index() {
                 onValueChange={() => setIsAlarmEnabled(!isAlarmEnabled)}
                 value={isAlarmEnabled}
               />
-            </View>
+            </View> */}
 
             <View style={styles.editControlsContainerModal}>
               <TouchableOpacity style={[styles.inlineActionBtn, styles.cancelBtn, { flex: 1 }]} onPress={() => setReminderModalVisible(false)}>
