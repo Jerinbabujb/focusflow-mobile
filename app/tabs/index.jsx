@@ -11,8 +11,7 @@ import {
   ActivityIndicator,
   Modal,
   LayoutAnimation,
-  UIManager,
-  Switch 
+  UIManager
 } from "react-native";
 import { signOut } from "firebase/auth";
 import { auth, db } from "../../firebaseConfig"; 
@@ -39,16 +38,20 @@ Notifications.setNotificationHandler({
 });
 
 export default function Index() {
-  const [inputs, setInputs] = useState([{ text: "", priority: "P2" , time:""}]);
+  const [inputs, setInputs] = useState([{ text: "", priority: "P2", time:"" }]);
   const [name, setName] = useState("");
   const [tasks, setTasks] = useState([]); 
   const [isSaving, setIsSaving] = useState(false); 
   const [activeTaskIndex, setActiveTaskIndex] = useState(null); 
+  
+  // Real-time clock to auto-hide expired reminders
+  const [currentTime, setCurrentTime] = useState(new Date());
 
   // --- EDITING STATES ---
   const [editingIndex, setEditingIndex] = useState(null);
   const [editingText, setEditingText] = useState("");
   const [editingPriority, setEditingPriority] = useState("");
+  const [editingRepeat, setEditingRepeat] = useState(false);
 
   // --- REMINDER STATES ---
   const [reminderModalVisible, setReminderModalVisible] = useState(false);
@@ -57,6 +60,9 @@ export default function Index() {
   const [showPicker, setShowPicker] = useState(false);
   const [pickerMode, setPickerMode] = useState('date');
   const [isAlarmEnabled, setIsAlarmEnabled] = useState(true); 
+
+  // Global repeat state for task creation
+  const [repeatTask, setRepeatTask] = useState(false);
 
   // Custom Modern Alert State
   const [alertVisible, setAlertVisible] = useState(false);
@@ -70,6 +76,12 @@ export default function Index() {
     setAlertConfig({ title, message, type });
     setAlertVisible(true);
   };
+
+  useEffect(() => {
+    // Update current time every minute to clear passed reminders
+    const timer = setInterval(() => setCurrentTime(new Date()), 60000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     // Request Notification Permissions & Register Native Channels on Mount
@@ -89,11 +101,11 @@ export default function Index() {
       if (Platform.OS === 'android') {
         await Notifications.setNotificationChannelAsync('alarm-channel', {
           name: 'Task Alarms (Loud)',
-          importance: Notifications.AndroidImportance.MAX, // Pops up on screen & wakes phone
-          vibrationPattern: [0, 500, 250, 500, 250, 500], // Aggressive vibration pattern
+          importance: Notifications.AndroidImportance.MAX,
+          vibrationPattern: [0, 500, 250, 500, 250, 500],
           lightColor: '#6366F1',
-          sound: 'default', // Plays default device alarm ring instead of silent update
-          bypassDnd: true,  // Breaks through Do Not Disturb
+          sound: 'default',
+          bypassDnd: true,
         });
 
         await Notifications.setNotificationChannelAsync('reminder-channel', {
@@ -127,7 +139,7 @@ export default function Index() {
           if (taskSnap.exists() && taskSnap.data().tasks) {
             const formattedTasks = taskSnap.data().tasks.map((task) =>
               typeof task === "string"
-                ? { text: task, status: "pending", priority: "P2", time: new Date().toISOString() }
+                ? { text: task, status: "pending", priority: "P2", time: new Date().toISOString(), repeat: false }
                 : task
             );
 
@@ -143,13 +155,26 @@ export default function Index() {
               const isToday = contentDate >= startOfToday && contentDate <= endOfToday;
               const isBeforeToday = contentDate < startOfToday;
               const isCompleted = task.status === "completed";
-
+            
               if (isToday) return true;
               if (isBeforeToday && !isCompleted) return true;
               return false;
             });
 
-            setTasks(activeTasks);
+            const repeatTasks = formattedTasks.reduce((acc,task)=>{
+              const contentDate = new Date(task.time);
+               const isToday = contentDate >= startOfToday && contentDate <= endOfToday;
+              const isBeforeToday = contentDate < startOfToday;
+                if(task.repeat===true && !isToday && task.status==="completed"){
+                  const taskCopy={...task}
+                  taskCopy.time= new Date().toISOString();
+                  taskCopy.status="pending";
+                  acc.push(taskCopy);
+    }
+    return acc;
+            },[])
+
+            setTasks([...activeTasks,...repeatTasks] );
           }
         }
       } catch (error) {
@@ -171,9 +196,14 @@ export default function Index() {
     setInputs(updatedInputs);
   };
 
+  const handleRepeatToggle = async () => {
+    setRepeatTask(!repeatTask);
+    
+  };
+
   const duplicateButton = () => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setInputs([...inputs, { text: "", priority: "P2" }]);
+    setInputs([...inputs, { text: "", priority: "P2", time: "" }]);
   };
 
   const removeInput = (indexToRemove) => {
@@ -198,6 +228,7 @@ export default function Index() {
         text: item.text.trim(),
         status: "pending",
         priority: item.priority,
+        repeat: repeatTask,
         time: new Date().toISOString()
       }));
       
@@ -209,7 +240,8 @@ export default function Index() {
       
       LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
       setTasks(updateTasks);
-      setInputs([{ text: "", priority: "P2", time:""}]); 
+      setInputs([{ text: "", priority: "P2", time:"" }]); 
+      setRepeatTask(false); // Reset global repeat state
       showAlert("Success", `Saved ${validInputs.length} new tasks!`, "success");
     } catch (error) {
       showAlert("Error", error.message, "danger");
@@ -240,11 +272,27 @@ export default function Index() {
     }
   };
 
-  const startEditing = (index, currentText, currentPriority) => {
+  // Dedicated function to toggle repeat on a saved task in Firestore
+  const toggleSavedTaskRepeat = async (index) => {
+    try {
+      const taskRef = doc(db, "tasks", user.uid);
+      const updatedTasks = [...tasks];
+      
+      updatedTasks[index].repeat = !updatedTasks[index].repeat;
+
+      await updateDoc(taskRef, { tasks: updatedTasks });
+      setTasks(updatedTasks);
+    } catch (error) {
+      showAlert("Update Failed", error.message, "danger");
+    }
+  };
+
+  const startEditing = (index, currentText, currentPriority, currentRepeat) => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setEditingIndex(index);
     setEditingText(currentText);
     setEditingPriority(currentPriority || "P2");
+    setEditingRepeat(currentRepeat || false);
     setActiveTaskIndex(null); 
   };
 
@@ -260,6 +308,7 @@ export default function Index() {
       
       updatedTasks[index].text = editingText.trim();
       updatedTasks[index].priority = editingPriority;
+      updatedTasks[index].repeat = editingRepeat;
 
       await updateDoc(taskRef, { tasks: updatedTasks });
       
@@ -478,27 +527,12 @@ export default function Index() {
               />
             )}
 
-            {/* Toggle Switch for Alarm Sound */}
-            {/* <View style={styles.toggleContainer}>
-              <View style={styles.toggleTextContainer}>
-                <Text style={styles.toggleLabel}>Play alarm sound</Text>
-                <Text style={styles.toggleSubtext}>Will ring when notification appears</Text>
-              </View>
-              <Switch
-                trackColor={{ false: "#CBD5E1", true: "#818CF8" }}
-                thumbColor={isAlarmEnabled ? "#6366F1" : "#F8FAFC"}
-                ios_backgroundColor="#CBD5E1"
-                onValueChange={() => setIsAlarmEnabled(!isAlarmEnabled)}
-                value={isAlarmEnabled}
-              />
-            </View> */}
-
             <View style={styles.editControlsContainerModal}>
               <TouchableOpacity style={[styles.inlineActionBtn, styles.cancelBtn, { flex: 1 }]} onPress={() => setReminderModalVisible(false)}>
                 <Text style={[styles.cancelBtnText, { textAlign: 'center' }]}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[styles.inlineActionBtn, styles.saveBtn, { flex: 1 }]} onPress={saveReminder}>
-                <Text style={[styles.saveBtnText, { textAlign: 'center' }]}>Save Reminder</Text>
+                <Text style={[styles.saveBtnText, { textAlign: 'center' }]}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -556,28 +590,43 @@ export default function Index() {
 
                 {/* Priority Selector Pill Row */}
                 <View style={styles.prioritySelectorRow}>
-                  <Text style={styles.priorityLabel}>Priority</Text>
-                  <View style={styles.pillContainer}>
-                    {["P1", "P2", "P3"].map((pLevel) => {
-                      const colors = getPriorityStyle(pLevel);
-                      const isSelected = inputItem.priority === pLevel;
-                      return (
-                        <TouchableOpacity
-                          key={pLevel}
-                          onPress={() => handlePriorityChange(index, pLevel)}
-                          disabled={isSaving}
-                          style={[
-                            styles.priorityPill,
-                            isSelected ? { backgroundColor: colors.bg, borderColor: colors.border } : styles.priorityPillUnselected
-                          ]}
-                        >
-                          <Text style={[styles.priorityPillText, isSelected ? { color: colors.text } : { color: "#94A3B8" }]}>
-                            {pLevel}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
+                  <View style={styles.priorityControlsLeft}>
+                    <Text style={styles.priorityLabel}>Priority</Text>
+                    <View style={styles.pillContainer}>
+                      {["P1", "P2", "P3"].map((pLevel) => {
+                        const colors = getPriorityStyle(pLevel);
+                        const isSelected = inputItem.priority === pLevel;
+                        return (
+                          <TouchableOpacity
+                            key={pLevel}
+                            onPress={() => handlePriorityChange(index, pLevel)}
+                            disabled={isSaving}
+                            style={[
+                              styles.priorityPill,
+                              isSelected ? { backgroundColor: colors.bg, borderColor: colors.border } : styles.priorityPillUnselected
+                            ]}
+                          >
+                            <Text style={[styles.priorityPillText, isSelected ? { color: colors.text } : { color: "#94A3B8" }]}>
+                              {pLevel}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
                   </View>
+                  
+                  {/* Global Repeat Toggle for New Tasks */}
+                  <TouchableOpacity 
+                    style={[styles.repeatToggleBtn, repeatTask && styles.repeatToggleBtnActive]} 
+                    onPress={handleRepeatToggle}
+                    disabled={isSaving}
+                  >
+                    <Ionicons 
+                      name="repeat" 
+                      size={18} 
+                      color={repeatTask ? "#6366F1" : "#94A3B8"} 
+                    />
+                  </TouchableOpacity>
                 </View>
               </View>
             ))}
@@ -617,6 +666,9 @@ export default function Index() {
             tasks.map((task, index) => {
               const badgeColors = getPriorityStyle(task.priority || "P2");
               const isEditingThisRow = editingIndex === index;
+              
+              // Validate if the reminder is still in the future relative to currentTime
+              const isReminderValid = task.reminderTime && new Date(task.reminderTime) > currentTime;
 
               return (
                 <View key={index} style={[styles.taskWrapperBlock, task.status === "completed" && styles.taskCompletedBlock]}>
@@ -638,6 +690,7 @@ export default function Index() {
                         style={styles.taskIcon} 
                       />
                     </TouchableOpacity>
+                    
 
                     {isEditingThisRow ? (
                       <View style={styles.inlineEditFormContainer}>
@@ -649,27 +702,35 @@ export default function Index() {
                           cursorColor="#6366F1"
                         />
                         <View style={styles.inlinePriorityRow}>
-                          <Text style={styles.inlinePriorityLabel}>Priority:</Text>
-                          <View style={styles.pillContainer}>
-                            {["P1", "P2", "P3"].map((pLevel) => {
-                              const colors = getPriorityStyle(pLevel);
-                              const isSelected = editingPriority === pLevel; 
-                              return (
-                                <TouchableOpacity
-                                  key={pLevel}
-                                  onPress={() => setEditingPriority(pLevel)}
-                                  style={[
-                                    styles.priorityPill,
-                                    isSelected ? { backgroundColor: colors.bg, borderColor: colors.border } : styles.priorityPillUnselected
-                                  ]}
-                                >
-                                  <Text style={[styles.priorityPillText, isSelected ? { color: colors.text } : { color: "#94A3B8" }]}>
-                                    {pLevel}
-                                  </Text>
-                                </TouchableOpacity>
-                              );
-                            })}
+                          <View style={styles.priorityControlsLeft}>
+                            <Text style={styles.inlinePriorityLabel}>Priority:</Text>
+                            <View style={styles.pillContainer}>
+                              {["P1", "P2", "P3"].map((pLevel) => {
+                                const colors = getPriorityStyle(pLevel);
+                                const isSelected = editingPriority === pLevel; 
+                                return (
+                                  <TouchableOpacity
+                                    key={pLevel}
+                                    onPress={() => setEditingPriority(pLevel)}
+                                    style={[
+                                      styles.priorityPill,
+                                      isSelected ? { backgroundColor: colors.bg, borderColor: colors.border } : styles.priorityPillUnselected
+                                    ]}
+                                  >
+                                    <Text style={[styles.priorityPillText, isSelected ? { color: colors.text } : { color: "#94A3B8" }]}>
+                                      {pLevel}
+                                    </Text>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </View>
                           </View>
+                          <TouchableOpacity 
+                            style={[styles.repeatToggleBtn, editingRepeat && styles.repeatToggleBtnActive]} 
+                            onPress={() => setEditingRepeat(!editingRepeat)}
+                          >
+                            <Ionicons name="repeat" size={18} color={editingRepeat ? "#6366F1" : "#94A3B8"} />
+                          </TouchableOpacity>
                         </View>
                       </View>
                     ) : (
@@ -677,7 +738,9 @@ export default function Index() {
                         <Text style={[styles.savedTaskText, task.status === "completed" && styles.savedTaskTextCompleted]}>
                           {task.text}
                         </Text>
-                        {task.reminderTime && task.status !== "completed" && (
+                        
+                        {/* Only render reminder info if it hasn't expired */}
+                        {isReminderValid && task.status !== "completed" && (
                           <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
                             <Ionicons name={task.isAlarm ? "notifications" : "notifications-off"} size={12} color={task.isAlarm ? "#6366F1" : "#94A3B8"} />
                             <Text style={{ fontSize: 11, color: "#64748B", marginLeft: 4 }}>
@@ -689,8 +752,15 @@ export default function Index() {
                     )}
 
                     {!isEditingThisRow && task.status !== "completed" && (
-                      <View style={[styles.savedPriorityBadge, { backgroundColor: badgeColors.bg }]}>
-                        <Text style={[styles.savedPriorityText, { color: badgeColors.text }]}>{task.priority || "P2"}</Text>
+                      <View style={styles.badgesRightContainer}>
+                        {task.repeat && (
+                           <View style={[styles.savedPriorityBadge, { backgroundColor: "#EEF2FF", marginRight: 6 }]}>
+                             <Ionicons name="repeat" size={12} color="#6366F1" />
+                           </View>
+                        )}
+                        <View style={[styles.savedPriorityBadge, { backgroundColor: badgeColors.bg }]}>
+                          <Text style={[styles.savedPriorityText, { color: badgeColors.text }]}>{task.priority || "P2"}</Text>
+                        </View>
                       </View>
                     )}
 
@@ -699,14 +769,14 @@ export default function Index() {
                     )}
                   </TouchableOpacity>
 
-                  {/* Options Panel */}
+                  {/* Options Panel (No Labels, Centered Icons) */}
                   {isEditingThisRow ? (
                     <View style={styles.editControlsContainer}>
                       <TouchableOpacity style={[styles.inlineActionBtn, styles.cancelBtn]} onPress={() => setEditingIndex(null)}>
                         <Text style={styles.cancelBtnText}>Cancel</Text>
                       </TouchableOpacity>
                       <TouchableOpacity style={[styles.inlineActionBtn, styles.saveBtn]} onPress={() => saveTaskEdit(index)}>
-                        <Text style={styles.saveBtnText}>Save Changes</Text>
+                        <Text style={styles.saveBtnText}>Save</Text>
                       </TouchableOpacity>
                     </View>
                   ) : (
@@ -715,27 +785,26 @@ export default function Index() {
                         <TouchableOpacity style={[styles.optionItem, task.status === "completed" && { backgroundColor: '#FEF3C7' }]} onPress={() => toggleTaskStatus(index)}>
                           <Ionicons 
                             name={task.status === "completed" ? "refresh" : "checkmark"} 
-                            size={18} 
+                            size={24} 
                             color={task.status === "completed" ? "#D97706" : "#10B981"} 
                           />
-                          <Text style={[styles.optionText, task.status === "completed" ? { color: "#D97706" } : { color: "#10B981" }]}>
-                            {task.status === "completed" ? "Undo" : "Done"}
-                          </Text>
+                        </TouchableOpacity>
+                        
+                        {/* Task-specific repeat toggle */}
+                        <TouchableOpacity style={[styles.optionItem, task.repeat && { backgroundColor: '#EEF2FF' }]} onPress={() => toggleSavedTaskRepeat(index)}>
+                          <Ionicons name="repeat" size={24} color={task.repeat ? "#6366F1" : "#475569"} />
                         </TouchableOpacity>
 
-                        <TouchableOpacity style={styles.optionItem} onPress={() => startEditing(index, task.text, task.priority)}>
-                          <Ionicons name="pencil" size={18} color="#475569" />
-                          <Text style={styles.optionText}>Edit</Text>
+                        <TouchableOpacity style={styles.optionItem} onPress={() => startEditing(index, task.text, task.priority, task.repeat)}>
+                          <Ionicons name="pencil" size={24} color="#475569" />
                         </TouchableOpacity>
 
                         <TouchableOpacity style={styles.optionItem} onPress={() => openReminderModal(index)}>
-                          <Ionicons name="notifications-outline" size={18} color="#475569" />
-                          <Text style={styles.optionText}>Reminder</Text>
+                          <Ionicons name="notifications-outline" size={24} color="#475569" />
                         </TouchableOpacity>
 
                         <TouchableOpacity style={[styles.optionItem, styles.deleteOption]} onPress={() => deleteTasks(index)}>
-                          <Ionicons name="trash" size={18} color="#EF4444" />
-                          <Text style={[styles.optionText, styles.deleteOptionText]}>Delete</Text>
+                          <Ionicons name="trash" size={24} color="#EF4444" />
                         </TouchableOpacity>
                       </View>
                     )
@@ -884,10 +953,15 @@ const styles = StyleSheet.create({
     borderTopColor: "#F1F5F9",
     paddingTop: 12,
   },
+  priorityControlsLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
   priorityLabel: {
     fontSize: 13,
     fontWeight: "600",
     color: "#64748B",
+    marginRight: 10,
   },
   pillContainer: {
     flexDirection: "row",
@@ -906,6 +980,17 @@ const styles = StyleSheet.create({
   priorityPillText: {
     fontSize: 12,
     fontWeight: "700",
+  },
+  repeatToggleBtn: {
+    padding: 6,
+    borderRadius: 8,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+  },
+  repeatToggleBtnActive: {
+    backgroundColor: "#EEF2FF",
+    borderColor: "#C7D2FE",
   },
   addMoreButton: {
     flexDirection: "row",
@@ -1026,16 +1111,23 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: "#64748B",
+    marginRight: 10,
   },
   savedTaskTextCompleted: {
     color: "#94A3B8",
     textDecorationLine: "line-through",
   },
+  badgesRightContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginRight: 12,
+  },
   savedPriorityBadge: {
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 8,
-    marginRight: 12,
+    justifyContent: "center",
+    alignItems: "center",
   },
   savedPriorityText: {
     fontSize: 11,
@@ -1043,7 +1135,7 @@ const styles = StyleSheet.create({
   },
   optionsContainer: {
     flexDirection: "row",
-    justifyContent: "space-between",
+    justifyContent: "space-around",
     borderTopWidth: 1,
     borderTopColor: "#F1F5F9",
     backgroundColor: "#F8FAFC",
@@ -1089,24 +1181,20 @@ const styles = StyleSheet.create({
     color: "#475569",
   },
   optionItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 10,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     backgroundColor: "#FFFFFF",
-  },
-  optionText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#475569",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
+    elevation: 1,
   },
   deleteOption: {
     backgroundColor: "#FEF2F2",
-  },
-  deleteOptionText: {
-    color: "#EF4444",
   },
   emptyState: {
     alignItems: "center",
@@ -1212,36 +1300,5 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#E2E8F0',
     gap: 6,
-  },
-  dateTimeText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#334155',
-  },
-  toggleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    width: '100%',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    marginBottom: 16,
-  },
-  toggleTextContainer: {
-    flex: 1,
-  },
-  toggleLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0F172A',
-    marginBottom: 2,
-  },
-  toggleSubtext: {
-    fontSize: 12,
-    color: '#64748B',
-  },
+  }
 });
